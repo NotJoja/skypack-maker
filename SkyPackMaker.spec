@@ -1,57 +1,23 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files
-from PyInstaller.utils.hooks import collect_submodules
-from PyInstaller.utils.hooks import collect_all
-
-datas = [('ui', 'ui')]
-binaries = []
-hiddenimports = ['webview.platforms.edgechromium']
-datas += collect_data_files('onnxruntime')
-hiddenimports += collect_submodules('onnxruntime')
-tmp_ret = collect_all('rembg')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-tmp_ret = collect_all('pymatting')
-datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
-
+# One-file build: pyinstaller --noconfirm SkyPackMaker.spec  ->  dist/SkyPackMaker.exe
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 a = Analysis(
     ['app.py'],
-    pathex=[],
-    binaries=binaries,
-    datas=datas,
-    hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
+    datas=[('ui', 'ui'), ('assets', 'assets')] + collect_data_files('onnxruntime'),
+    binaries=collect_dynamic_libs('onnxruntime'),
+    hiddenimports=['webview.platforms.edgechromium', 'onnxruntime.capi._pybind_state'],
+    # rembg's alpha-matting stack is not used: we run the isnet-anime model directly
+    excludes=['rembg', 'pymatting', 'numba', 'llvmlite', 'scipy', 'skimage', 'pooch',
+              'matplotlib', 'pandas', 'IPython', 'jupyter', 'pytest'],
     noarchive=False,
-    optimize=0,
 )
+# OpenCV's video I/O plugin (~41 MB) is never used
+a.binaries = [b for b in a.binaries if 'opencv_videoio_ffmpeg' not in b[0].lower()]
 pyz = PYZ(a.pure)
-
+splash = Splash('assets/splash.png', binaries=a.binaries, datas=a.datas, text_pos=None, always_on_top=False)
 exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name='SkyPackMaker',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='SkyPackMaker',
+    pyz, a.scripts, a.binaries, a.datas, splash, splash.binaries, [],
+    name='SkyPackMaker', icon='assets/icon.ico',
+    console=False, upx=False, runtime_tmpdir=None,
 )

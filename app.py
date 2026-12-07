@@ -210,6 +210,15 @@ class Api:
         return {k: {"label": v[0], "nuit": v[1]} for k, v in VERSIONS.items()}
 
 
+def _close_splash(*_):
+    """Close PyInstaller's startup splash (only exists in the one-file exe)."""
+    try:
+        import pyi_splash  # noqa: PLC0415
+        pyi_splash.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def selftest(out: str):
     """Headless check used on the frozen exe: cutout + render + pack."""
     import traceback
@@ -231,6 +240,7 @@ def selftest(out: str):
 
 def main():
     if "--selftest" in sys.argv:
+        _close_splash()
         return selftest(sys.argv[sys.argv.index("--selftest") + 1])
     api = Api()
     index = ROOT / "ui" / "index.html"
@@ -239,6 +249,7 @@ def main():
         min_size=(1040, 700), background_color="#0e0b14",
     )
     api._window = win
+    win.events.loaded += _close_splash
     if "--uitest" in sys.argv:  # headless-ish check: did the UI boot and bind the API?
         out = sys.argv[sys.argv.index("--uitest") + 1]
 
@@ -252,7 +263,8 @@ def main():
             finally:
                 win.destroy()
         threading.Thread(target=probe, daemon=True).start()
-    webview.start(debug="--debug" in sys.argv)
+    icon = ROOT / "assets" / "icon.ico"
+    webview.start(debug="--debug" in sys.argv, icon=str(icon) if icon.exists() else None)
 
 
 if __name__ == "__main__":

@@ -14,8 +14,9 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from skypack import nuit
+
 D2R = np.pi / 180
-FACES = [("down", 0), ("up", 0), ("side", 0), ("side", 1), ("side", 2), ("side", 3)]
 
 
 # --------------------------------------------------------------------------- math helpers
@@ -28,9 +29,8 @@ def mix(a, b, t):
     return a + (b - a) * t[..., None]
 
 
-def face_dirs(kind: str, S: int, k: int = 0) -> np.ndarray:
-    u = (np.arange(S) + 0.5) / S * 2 - 1
-    U, V = np.meshgrid(u, u)
+def face_basis(kind: str, k: int = 0):
+    """(forward, right, down-in-image) vectors of a cube face."""
     if kind == "side":
         phi = (k * 90) * D2R
         f = np.array([np.sin(phi), 0, np.cos(phi)])
@@ -40,8 +40,82 @@ def face_dirs(kind: str, S: int, k: int = 0) -> np.ndarray:
         f = np.array([0, 1, 0.0]); r = np.array([1, 0, 0.0]); up = np.array([0, 0, -1.0])
     else:
         f = np.array([0, -1, 0.0]); r = np.array([1, 0, 0.0]); up = np.array([0, 0, 1.0])
-    d = f[None, None] + U[..., None] * r[None, None] + V[..., None] * (-up)[None, None]
+    return f, r, -up
+
+
+def face_dirs(kind: str, S: int, k: int = 0) -> np.ndarray:
+    u = (np.arange(S) + 0.5) / S * 2 - 1
+    U, V = np.meshgrid(u, u)
+    f, r, dn = face_basis(kind, k)
+    d = f[None, None] + U[..., None] * r[None, None] + V[..., None] * dn[None, None]
     return (d / np.linalg.norm(d, axis=-1, keepdims=True)).astype(np.float32)
+
+
+# --------------------------------------------------------------------------- stars
+_STAR_CACHE: dict = {}
+
+
+def _star_catalog(seed: int):
+    """Stars spread uniformly over the sphere, so their density does not depend on the cube face."""
+    if seed not in _STAR_CACHE:
+        g = np.random.default_rng(seed + 4242)
+        n = 42000
+        d = g.normal(size=(n, 3))
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        e = np.degrees(np.arcsin(d[:, 1]))
+        keep = g.random(n) < ss(-2, 25, e) * (0.5 + 0.5 * ss(20, 80, e))
+        d = d[keep]
+        m = len(d)
+        big = g.random(m) < 0.07
+        amp = np.where(big, 0.75, 0.3 + 0.7 * g.random(m) ** 3)
+        _STAR_CACHE[seed] = (d.astype(np.float32), amp.astype(np.float32), big)
+    return _STAR_CACHE[seed]
+
+
+def star_layer(basis, S: int, seed: int) -> np.ndarray:
+    """Draw every star as a gaussian with a fixed size in *degrees*, so stars look identical on all
+    faces (per-pixel stars bunch up near cube edges and outline the faces)."""
+    stars, amp, big = _star_catalog(seed)
+    f, r, dn = (np.asarray(v, np.float64) for v in basis)
+    t = stars @ f
+    sel = t > 0.5
+    stars, amp, big, t = stars[sel], amp[sel], big[sel], t[sel]
+    U = (stars @ r) / t
+    V = (stars @ dn) / t
+    ok = (np.abs(U) < 1.05) & (np.abs(V) < 1.05)
+    stars, amp, big, U, V = stars[ok], amp[ok], big[ok], U[ok], V[ok]
+    texel = 2.0 / S  # angular size of a texel at the face centre (radians)
+    sig_small = max(0.0007, 0.55 * texel)
+    sig = np.where(big, 2.2 * sig_small, sig_small).astype(np.float32)
+    img = np.zeros((S, S), np.float32)
+    if len(stars) == 0:
+        return img
+    cx = (U + 1) / 2 * S - 0.5
+    cy = (V + 1) / 2 * S - 0.5
+    for group in (~big, big):
+        if not group.any():
+            continue
+        gs = sig[group]
+        # radius in texels: 3 sigma, times 3 because texels shrink towards the face corners
+        R = int(np.ceil(3 * gs.max() / texel * 3)) + 1
+        st, am = stars[group], amp[group]
+        ix0 = np.round(cx[group]).astype(int)
+        iy0 = np.round(cy[group]).astype(int)
+        for dy in range(-R, R + 1):
+            for dx in range(-R, R + 1):
+                ix = ix0 + dx
+                iy = iy0 + dy
+                inb = (ix >= 0) & (ix < S) & (iy >= 0) & (iy < S)
+                if not inb.any():
+                    continue
+                pu = (ix[inb] + 0.5) / S * 2 - 1
+                pv = (iy[inb] + 0.5) / S * 2 - 1
+                pd = f[None] + pu[:, None] * r[None] + pv[:, None] * dn[None]
+                pd /= np.linalg.norm(pd, axis=1, keepdims=True)
+                ang = np.linalg.norm(pd - st[inb], axis=1)  # chord ~ angle for tiny angles
+                val = am[inb] * np.exp(-0.5 * (ang / gs[inb]) ** 2)
+                np.add.at(img, (iy[inb], ix[inb]), val.astype(np.float32))
+    return img
 
 
 def _waves(n, kmin, kmax, vstretch, seed):
@@ -167,8 +241,8 @@ def sample_sprite(d, sp: Sprite):
     az = sp.az * D2R
     el = sp.el * D2R
     c = np.array([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)])
-    R = np.array([np.cos(az), 0, -np.sin(az)])
-    Uv = np.array([-np.sin(el) * np.sin(az), np.cos(el), -np.sin(el) * np.cos(az)])
+    R = np.array([-np.cos(az), 0, np.sin(az)])  # the viewer's right when looking at the sprite
+    Uv = np.cross(R, c)
     t = d @ c
     ok = t > 0.05
     safe = np.where(ok, t, 1)
@@ -196,12 +270,12 @@ class BaseSky:
         return "cube" if abs(r - 1.5) < 0.04 else "panorama"
 
 
-def _sample_base(base: BaseSky, d, fi, S):
+def _sample_base(base: BaseSky, d, tile, S):
     kind = base.resolved_kind()
     if kind == "cube":
         w, h = base.image.size
         fw, fh = w // 3, h // 2
-        c, r = fi % 3, fi // 3
+        c, r = tile
         tile = base.image.convert("RGB").crop((c * fw, r * fh, (c + 1) * fw, (r + 1) * fh)).resize((S, S), Image.LANCZOS)
         return np.asarray(tile).astype(np.float32) / 255
     arr = np.asarray(base.image.convert("RGB")).astype(np.float32) / 255
@@ -236,9 +310,10 @@ def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None
 
     def do_face(fi):
         rng = np.random.default_rng(spec.seed * 100 + fi)
-        kind, k = FACES[fi]
-        d = face_dirs(kind, S, k)
-        dc = face_dirs(kind, cs, k) if cs < S else d
+        name, tile, _ = nuit.FACES[fi]
+        kind = nuit.kind(name)
+        d = nuit.tile_dirs(name, S)
+        dc = nuit.tile_dirs(name, cs) if cs < S else d
         up = (lambda a: cv2.resize(a, (S, S), interpolation=cv2.INTER_CUBIC)) if cs < S else (lambda a: a)
         fb = lambda seed, octv=4, base=(2.2, 3.5), vs=2.2: up(fbm(dc, seed, octv, base, vs))
         e = np.degrees(np.arcsin(np.clip(d[..., 1], -1, 1)))
@@ -260,20 +335,14 @@ def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None
                 ccol = mix(bc("cloudsh"), bc("cloud"), shade)
                 col = mix(col, ccol, cm * (0.95 if mode == "day" else 0.6))
         else:
-            col = _sample_base(spec.base, d, fi, S)
+            col = _sample_base(spec.base, d, tile, S)
             if mode == "night":
                 lum = col.mean(-1, keepdims=True)
                 col = (col * 0.25 + lum * 0.1) * np.array([0.9, 0.8, 1.5], np.float32)
                 col = np.clip(col, 0, 1)
 
         if mode == "night" and spec.stars:
-            g = np.random.default_rng(1000 + fi)
-            dens = ss(-2, 25, e) * (0.0016 + 0.0016 * ss(20, 80, e)) * (S / 1536) ** 0
-            st = g.random((S, S)) < dens
-            b = g.random((S, S)) ** 3
-            star = cv2.GaussianBlur((st * (0.35 + 0.65 * b)).astype(np.float32), (0, 0), max(0.5, 0.7 * S / 1536)) * 3
-            big = cv2.GaussianBlur((g.random((S, S)) < dens * 0.07).astype(np.float32), (0, 0), max(0.8, 1.8 * S / 1536)) * 14
-            sm = np.clip(star + big, 0, 1.2)
+            sm = np.clip(star_layer(nuit.basis(name), S, spec.seed), 0, 1.2)
             col = col + sm[..., None] * np.array([1, 0.9, 1], np.float32) * (1 - ss(4, 10, -e))[..., None] * (e > 8)[..., None]
 
         for sp in spec.sprites:
@@ -308,31 +377,14 @@ def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None
     with ThreadPoolExecutor(max_workers=6) as ex:
         futs = {fi: ex.submit(do_face, fi) for fi in idx}
         faces = [futs[fi].result() if fi in futs else np.zeros((S, S, 3), np.float32) for fi in range(6)]
-    if only is None:
-        _fix_seam(faces)
     top = np.concatenate(faces[0:3], 1)
     bot = np.concatenate(faces[3:6], 1)
     return (np.concatenate([top, bot], 0) * 255 + 0.5).astype(np.uint8)
 
 
-def _fix_seam(faces: list) -> None:
-    """In the 3x2 sheet the right edge of the floor tile touches the left edge of the up tile, although
-    they are not neighbours on the cube. Texture filtering blends across that border and draws a faint
-    line around the up square. The floor is hardly ever seen, so let its edge continue the up tile."""
-    down, up = faces[0], faces[1]
-    S = down.shape[0]
-    m = max(4, S // 128)
-    j = np.arange(m)  # 0 = innermost texel of the band, m-1 = texel at the border
-    w = (0.5 - 0.5 * np.cos(np.pi * (j + 1) / m))[None, :, None]  # 0 inside -> 1 at the border
-    target = up[:, :1, :]  # left column of the up tile, per row
-    down[:, S - m:, :] = down[:, S - m:, :] * (1 - w) + target * w
-
-
 def side_strip(sheet: np.ndarray) -> np.ndarray:
-    """The four side faces next to each other (left->right = looking around)."""
-    S = sheet.shape[0] // 2
-    f = [sheet[0:S, 2 * S:3 * S], sheet[S:2 * S, 0:S], sheet[S:2 * S, S:2 * S], sheet[S:2 * S, 2 * S:3 * S]]
-    return np.concatenate(f, 1)
+    """360-degree view around the horizon exactly as Nuit shows the sheet (centre = first character)."""
+    return nuit.panorama(sheet, sheet.shape[0] // 2)
 
 
 def place_sprites(sprites: list[np.ndarray], size: float = 1.0, elevation: float = 11.0) -> list[Sprite]:

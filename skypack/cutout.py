@@ -5,20 +5,55 @@ import cv2
 import numpy as np
 from PIL import Image
 
+MODEL_URL = "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx"
+MODEL_MD5 = "6f184e756bb3bd901c8849220a83e38e"
 _session = None
 
 
-def model_ready() -> bool:
+def _model_path():
     from pathlib import Path
-    return (Path.home() / ".u2net" / "isnet-anime.onnx").exists()
+    return Path.home() / ".u2net" / "isnet-anime.onnx"  # same cache as rembg
+
+
+def model_ready() -> bool:
+    return _model_path().exists()
+
+
+def _download_model():
+    import hashlib
+    import urllib.request
+    path = _model_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    urllib.request.urlretrieve(MODEL_URL, part)
+    if hashlib.md5(part.read_bytes()).hexdigest() != MODEL_MD5:
+        part.unlink(missing_ok=True)
+        raise RuntimeError("Model download was corrupted, please try again.")
+    part.replace(path)
 
 
 def _get_session():
+    """isnet-anime run directly with onnxruntime (same maths as rembg's DisSession, far fewer deps)."""
     global _session
     if _session is None:
-        from rembg import new_session
-        _session = new_session("isnet-anime")
+        import onnxruntime as ort
+        if not model_ready():
+            _download_model()
+        _session = ort.InferenceSession(str(_model_path()), providers=["CPUExecutionProvider"])
     return _session
+
+
+def _predict_mask(img: Image.Image) -> Image.Image:
+    sess = _get_session()
+    im = img.convert("RGB").resize((1024, 1024), Image.LANCZOS)
+    px = np.asarray(im)
+    levels = np.arange(256, dtype=np.float64) / max(px.max(), 1e-6)
+    t = np.empty((1, 3, 1024, 1024), np.float32)
+    for c, mean in enumerate((0.485, 0.456, 0.406)):
+        t[0, c] = (levels - mean).astype(np.float32)[px[:, :, c]]
+    pred = sess.run(None, {sess.get_inputs()[0].name: t})[0][:, 0, :, :]
+    pred = np.squeeze((pred - pred.min()) / (pred.max() - pred.min()))
+    return Image.fromarray((pred * 255).astype("uint8"), mode="L").resize(img.size, Image.LANCZOS)
 
 
 def has_real_alpha(img: Image.Image) -> bool:
@@ -56,10 +91,10 @@ def clean_cutout(rgb_src: Image.Image, cut: Image.Image) -> Image.Image:
 
 
 def remove_background(img: Image.Image, max_side=1600) -> Image.Image:
-    from rembg import remove
     img = img.convert("RGB")
     if max(img.size) > max_side:
         k = max_side / max(img.size)
         img = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
-    cut = remove(img, session=_get_session(), alpha_matting=False)
+    mask = _predict_mask(img)
+    cut = Image.composite(img.convert("RGBA"), Image.new("RGBA", img.size, 0), mask)
     return clean_cutout(img, cut)
