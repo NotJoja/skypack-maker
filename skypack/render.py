@@ -230,31 +230,33 @@ def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None
     """Return uint8 image of the 3x2 sheet (or float faces list if `only` given -> same sheet, other tiles black)."""
     pal = palettes_from_color(spec.color)[mode]
     C = lambda k: np.array(pal[k], np.float32) / 255
-    rng = np.random.default_rng(spec.seed)
     tint = np.array(pal["tint"], np.float32)
-    faces = []
     idx = list(range(6)) if only is None else only
-    for n, fi in enumerate(range(6)):
+    cs = int(min(S, max(128, S // 4)))  # noise is smooth: compute it coarse, upsample
+
+    def do_face(fi):
+        rng = np.random.default_rng(spec.seed * 100 + fi)
         kind, k = FACES[fi]
-        if fi not in idx:
-            faces.append(np.zeros((S, S, 3), np.float32))
-            continue
         d = face_dirs(kind, S, k)
+        dc = face_dirs(kind, cs, k) if cs < S else d
+        up = (lambda a: cv2.resize(a, (S, S), interpolation=cv2.INTER_CUBIC)) if cs < S else (lambda a: a)
+        fb = lambda seed, octv=4, base=(2.2, 3.5), vs=2.2: up(fbm(dc, seed, octv, base, vs))
         e = np.degrees(np.arcsin(np.clip(d[..., 1], -1, 1)))
         az = np.arctan2(d[..., 0], d[..., 2])
         bc = lambda key: np.broadcast_to(C(key), d.shape).copy()
 
         if spec.base is None:
             t1 = ss(-5, 22, e)
-            t2 = ss(15, 85, e)
+            x2 = np.clip((e - 15) / 75, 0, 1)
+            t2 = 2 * x2 ** 2 - x2 ** 3  # ease-in, but still changing at the zenith (no flat patch)
             col = mix(bc("hor"), bc("mid"), t1)
             col = mix(col, bc("zen"), t2)
             gl = np.exp(-((e - 6) / 18) ** 2) * (0.28 if mode == "day" else 0.5)
             col = col + gl[..., None] * C("glow") * 0.55
             if spec.clouds and kind == "side":
-                nz = fbm(d, 100 if mode == "day" else 200, 4)
+                nz = fb(100 if mode == "day" else 200, 4)
                 cm = ss(-0.02, 0.22, nz) * ss(-4, 4, e) * (1 - ss(16, 36, e))
-                shade = ss(-0.2, 0.6, fbm(d, 300, 3))
+                shade = ss(-0.2, 0.6, fb(300, 3))
                 ccol = mix(bc("cloudsh"), bc("cloud"), shade)
                 col = mix(col, ccol, cm * (0.95 if mode == "day" else 0.6))
         else:
@@ -284,25 +286,46 @@ def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None
         if spec.cloud_sea and kind in ("side", "down"):
             layers = [("far", 3, 3.0, 11, "sea1", 0.8), ("mid", -1, 3.0, 23, "sea2", 1.0), ("near", -7, 3.0, 37, "sea3", 1.2)]
             for name, base_h, amp, sd, ck, soft in layers:
-                h = base_h + amp * az_profile(az, sd) * 1.6 + amp * 0.8 * fbm(d, sd * 7, 3, (5, 9), 1.0)
+                azc = np.arctan2(dc[..., 0], dc[..., 2])
+                h = base_h + up(amp * az_profile(azc, sd) * 1.6 + amp * 0.8 * fbm(dc, sd * 7, 3, (5, 9), 1.0))
                 a = ss(1, -1, (e - h) / soft)
                 if name == "far":
                     a *= 0.9
                 sea = bc(ck)
                 if name != "near":
-                    tex = ss(-0.15, 0.35, fbm(d, sd * 3 + 5, 4, (6, 10), 1.3))
+                    tex = ss(-0.15, 0.35, fb(sd * 3 + 5, 4, (6, 10), 1.3))
                     sea = sea + (C("glow") - sea) * (tex * (0.35 if mode == "day" else 0.15))[..., None]
                 rim = np.exp(-((e - h) / 2.6) ** 2)
                 sea = sea + rim[..., None] * C("glow") * (0.12 if mode == "day" else 0.18)
                 col = mix(col, sea, a)
 
         col = col + (rng.random(col.shape, dtype=np.float32) - 0.5) / 255 * 1.2
-        faces.append(np.clip(col, 0, 1))
         if progress:
             progress(fi)
+        return np.clip(col, 0, 1)
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {fi: ex.submit(do_face, fi) for fi in idx}
+        faces = [futs[fi].result() if fi in futs else np.zeros((S, S, 3), np.float32) for fi in range(6)]
+    if only is None:
+        _fix_seam(faces)
     top = np.concatenate(faces[0:3], 1)
     bot = np.concatenate(faces[3:6], 1)
     return (np.concatenate([top, bot], 0) * 255 + 0.5).astype(np.uint8)
+
+
+def _fix_seam(faces: list) -> None:
+    """In the 3x2 sheet the right edge of the floor tile touches the left edge of the up tile, although
+    they are not neighbours on the cube. Texture filtering blends across that border and draws a faint
+    line around the up square. The floor is hardly ever seen, so let its edge continue the up tile."""
+    down, up = faces[0], faces[1]
+    S = down.shape[0]
+    m = max(4, S // 128)
+    j = np.arange(m)  # 0 = innermost texel of the band, m-1 = texel at the border
+    w = (0.5 - 0.5 * np.cos(np.pi * (j + 1) / m))[None, :, None]  # 0 inside -> 1 at the border
+    target = up[:, :1, :]  # left column of the up tile, per row
+    down[:, S - m:, :] = down[:, S - m:, :] * (1 - w) + target * w
 
 
 def side_strip(sheet: np.ndarray) -> np.ndarray:

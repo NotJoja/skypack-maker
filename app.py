@@ -144,8 +144,11 @@ class Api:
     # ------------------------------------------------------------------ preview / build
     def preview(self, s: dict) -> dict:
         spec = self._spec(s)
-        day = R.side_strip(R.render_sheet(spec, "day", 256, only=[2, 3, 4, 5]))
-        night = R.side_strip(R.render_sheet(spec, "night", 256, only=[2, 3, 4, 5]))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fd = ex.submit(R.render_sheet, spec, "day", 256, [2, 3, 4, 5])
+            fn = ex.submit(R.render_sheet, spec, "night", 256, [2, 3, 4, 5])
+            day, night = R.side_strip(fd.result()), R.side_strip(fn.result())
         return {"day": _data_uri(Image.fromarray(day)), "night": _data_uri(Image.fromarray(night))}
 
     def default_dir(self) -> str:
@@ -171,8 +174,11 @@ class Api:
                 self._status("Painting the sky...", min(0.95, done[0] / total))
 
             self._status("Painting the sky...", 0.0)
-            day = Image.fromarray(R.render_sheet(spec, "day", size, progress=tick))
-            night = Image.fromarray(R.render_sheet(spec, "night", size, progress=tick))
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as ex:  # day and night are independent
+                fd = ex.submit(R.render_sheet, spec, "day", size, None, tick)
+                fn = ex.submit(R.render_sheet, spec, "night", size, None, tick)
+                day, night = Image.fromarray(fd.result()), Image.fromarray(fn.result())
             icon = Image.fromarray(R.render_sheet(spec, "day", 512, only=[2])[0:512, 1024:1536])
             self._status("Packing...", 0.97)
             out = build_pack(out_dir / f"{name}.zip", name, version, day, night, icon, bool(s.get("hide_clouds", True)))

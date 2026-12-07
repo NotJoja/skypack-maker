@@ -61,16 +61,21 @@ def build_pack(out_path: Path, name: str, version: str, day: Image.Image, night:
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def png(im: Image.Image) -> bytes:
+    def png(im: Image.Image, level: int = 3) -> bytes:
         b = io.BytesIO()
-        im.save(b, "PNG")
+        im.save(b, "PNG", compress_level=level)
         return b.getvalue()
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:  # zlib releases the GIL
+        fd, fn = ex.submit(png, day), ex.submit(png, night)
+        day_png, night_png = fd.result(), fn.result()
 
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("pack.mcmeta", json.dumps(_mcmeta(f"{name} - custom sky ({version}, needs Nuit)", version), indent=2))
         z.writestr("pack.png", png(icon.convert("RGB").resize((256, 256), Image.LANCZOS)))
-        z.writestr(f"assets/{slug}/textures/sky/day.png", png(day))
-        z.writestr(f"assets/{slug}/textures/sky/night.png", png(night))
+        z.writestr(f"assets/{slug}/textures/sky/day.png", day_png, compress_type=zipfile.ZIP_STORED)
+        z.writestr(f"assets/{slug}/textures/sky/night.png", night_png, compress_type=zipfile.ZIP_STORED)
         z.writestr(f"assets/nuit/sky/{slug}_day.json", json.dumps(_layer(slug, "day", 1), indent=2))
         z.writestr(f"assets/nuit/sky/{slug}_night.json", json.dumps(_layer(slug, "night", 2), indent=2))
         if hide_clouds:
