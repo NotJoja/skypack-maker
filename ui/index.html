@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sky Pack Maker</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0e0b14; --panel: rgba(255,255,255,.045); --panel-2: rgba(255,255,255,.07);
+    --line: rgba(255,255,255,.09); --text: #f4eefb; --muted: #a89fb8; --accent: #f6a0c8;
+    --accent-2: #c9a4ff; --r: 16px; --ease: cubic-bezier(.2,.8,.2,1);
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--text);
+    background: radial-gradient(900px 600px at 85% -10%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
+                radial-gradient(700px 500px at -10% 110%, rgba(150,110,255,.16), transparent 60%), var(--bg);
+    overflow: hidden; user-select: none; -webkit-font-smoothing: antialiased;
+  }
+  .app { display: grid; grid-template-columns: 410px 1fr; gap: 22px; height: 100vh; padding: 22px; }
+  /* ---------- left column */
+  .side { display: flex; flex-direction: column; min-height: 0; }
+  .brand { display: flex; align-items: center; gap: 12px; padding: 2px 4px 16px; }
+  .logo { width: 36px; height: 36px; border-radius: 11px; background: linear-gradient(135deg, var(--accent), var(--accent-2));
+          box-shadow: 0 6px 24px color-mix(in srgb, var(--accent) 45%, transparent); transition: .5s var(--ease); }
+  .brand h1 { font-size: 18px; font-weight: 650; letter-spacing: -.01em; }
+  .brand p { color: var(--muted); font-size: 12px; }
+  .scroll { flex: 1; overflow-y: auto; padding-right: 6px; margin-right: -6px; display: flex; flex-direction: column; gap: 14px; padding-bottom: 14px; }
+  .scroll::-webkit-scrollbar { width: 8px; } .scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.12); border-radius: 8px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; backdrop-filter: blur(14px); }
+  .card h2 { font-size: 11px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 12px;
+             display: flex; justify-content: space-between; align-items: center; }
+  .card h2 span { letter-spacing: 0; text-transform: none; font-weight: 500; }
+  /* character slots */
+  .slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .slot { position: relative; aspect-ratio: 3/4; border-radius: 12px; border: 1.5px dashed rgba(255,255,255,.18); display: grid; place-items: center;
+          color: var(--muted); cursor: pointer; overflow: hidden; transition: .25s var(--ease); background: rgba(255,255,255,.02); }
+  .slot:hover, .slot.over { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); transform: translateY(-2px); }
+  .slot .plus { font-size: 26px; font-weight: 300; line-height: 1; }
+  .slot.filled { border-style: solid; border-color: var(--line); cursor: default; transform: none; background:
+      conic-gradient(#2a2433 25%, #221d2b 0 50%, #2a2433 0 75%, #221d2b 0) 0 0/14px 14px; }
+  .slot img { width: 100%; height: 100%; object-fit: contain; animation: pop .35s var(--ease); }
+  .slot .x { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border-radius: 50%; border: 0; background: rgba(14,11,20,.75);
+             color: #fff; cursor: pointer; opacity: 0; transition: .2s; font-size: 13px; line-height: 22px; }
+  .slot:hover .x { opacity: 1; } .slot .x:hover { background: #e5486f; }
+  .slot .bg { position: absolute; left: 5px; right: 5px; bottom: 5px; border: 0; border-radius: 8px; padding: 3px 0; font-size: 10.5px; font-weight: 600;
+              background: rgba(14,11,20,.78); color: var(--muted); cursor: pointer; transition: .2s; }
+  .slot .bg.on { background: var(--accent); color: #231229; }
+  .slot.busy::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 20%, rgba(255,255,255,.18) 50%, transparent 80%);
+                      background-size: 200% 100%; animation: shimmer 1.1s infinite linear; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  /* segmented */
+  .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: rgba(0,0,0,.28); border-radius: 12px; padding: 4px; position: relative; }
+  .seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--muted); padding: 8px 0; font: inherit; font-weight: 600; cursor: pointer; transition: color .25s; }
+  .seg button.on { color: #1d1024; }
+  .seg .thumb { position: absolute; top: 4px; bottom: 4px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, var(--accent-2)));
+                transition: left .35s var(--ease), width .35s var(--ease), background .4s; box-shadow: 0 4px 18px color-mix(in srgb, var(--accent) 40%, transparent); }
+  /* colour */
+  .swatches { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; align-items: center; }
+  .sw { width: 30px; height: 30px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; transition: .2s var(--ease); outline: 0; }
+  .sw:hover { transform: scale(1.12); } .sw.on { border-color: #fff; transform: scale(1.12); box-shadow: 0 0 0 3px rgba(255,255,255,.12); }
+  .sw.custom { background: conic-gradient(#f66, #fd6, #6f9, #6df, #96f, #f6c, #f66); position: relative; overflow: hidden; }
+  .sw.custom input { position: absolute; inset: -6px; opacity: 0; cursor: pointer; width: 50px; height: 50px; }
+  /* base image */
+  .drop { margin-top: 14px; border: 1.5px dashed rgba(255,255,255,.18); border-radius: 12px; padding: 16px; text-align: center; color: var(--muted);
+          cursor: pointer; transition: .25s var(--ease); display: flex; gap: 12px; align-items: center; justify-content: center; }
+  .drop:hover, .drop.over { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+  .drop img { height: 54px; border-radius: 8px; } .drop .meta { text-align: left; }
+  .drop .meta b { color: var(--text); display: block; font-weight: 600; font-size: 13px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* sliders + toggles */
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 0; }
+  .row:first-of-type { margin-top: 0; }
+  .row label { color: var(--muted); font-size: 13px; } .row output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 38px; text-align: right; }
+  input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 4px; border-radius: 4px; background: rgba(255,255,255,.14); outline: 0; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.4);
+                                           transition: transform .15s; cursor: pointer; }
+  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.2); }
+  .tg { position: relative; width: 38px; height: 22px; flex: none; }
+  .tg input { opacity: 0; position: absolute; inset: 0; cursor: pointer; z-index: 1; width: 100%; height: 100%; }
+  .tg i { position: absolute; inset: 0; border-radius: 22px; background: rgba(255,255,255,.16); transition: .25s; }
+  .tg i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: .3s var(--ease); }
+  .tg input:checked + i { background: var(--accent); } .tg input:checked + i::after { transform: translateX(16px); }
+  .note { color: var(--muted); font-size: 12px; margin-top: 11px; }
+  .note b { color: var(--text); font-weight: 600; }
+  /* ---------- right column */
+  .main { display: flex; flex-direction: column; min-height: 0; gap: 14px; }
+  .stage { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: 16px; }
+  .pv { position: relative; width: 100%; aspect-ratio: 1024 / 224; border-radius: 20px; overflow: hidden; border: 1px solid var(--line); background: #17111f; box-shadow: 0 18px 50px rgba(0,0,0,.35); }
+  .pv img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top; transition: opacity .45s var(--ease), filter .4s; }
+  .pv img.old { opacity: 0; }
+  .pv .tag { position: absolute; left: 14px; top: 12px; font-size: 11px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; padding: 5px 11px;
+             border-radius: 99px; background: rgba(14,11,20,.55); backdrop-filter: blur(10px); border: 1px solid var(--line); }
+  .pv.loading::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 25%, rgba(255,255,255,.1) 50%, transparent 75%);
+                       background-size: 200% 100%; animation: shimmer 1.3s infinite linear; }
+  .pv.loading img { filter: saturate(.8) brightness(.9); }
+  .empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
+  .bar { display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 12px; backdrop-filter: blur(14px); }
+  .bar input[type=text] { flex: 1; min-width: 0; background: rgba(0,0,0,.28); border: 1px solid transparent; color: var(--text); padding: 11px 14px; border-radius: 11px;
+                          font: inherit; outline: 0; transition: .2s; user-select: text; }
+  .bar input[type=text]:focus { border-color: var(--accent); }
+  select { background: rgba(0,0,0,.28); color: var(--text); border: 1px solid transparent; padding: 11px 12px; border-radius: 11px; font: inherit; outline: 0; cursor: pointer; }
+  select option { background: #1b1424; }
+  .go { position: relative; overflow: hidden; border: 0; cursor: pointer; padding: 12px 26px; border-radius: 12px; font: inherit; font-weight: 700; color: #1d1024;
+        background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 50%, var(--accent-2))); transition: transform .2s var(--ease), box-shadow .3s, opacity .2s;
+        box-shadow: 0 8px 26px color-mix(in srgb, var(--accent) 38%, transparent); min-width: 150px; }
+  .go:hover:not(:disabled) { transform: translateY(-2px); box-shadow: 0 12px 34px color-mix(in srgb, var(--accent) 50%, transparent); }
+  .go:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+  .go .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: rgba(255,255,255,.35); transition: width .4s var(--ease); }
+  .go span { position: relative; }
+  .status { position: absolute; left: 50%; bottom: 96px; transform: translate(-50%, 20px); opacity: 0; background: rgba(20,15,28,.92); backdrop-filter: blur(14px);
+            border: 1px solid var(--line); padding: 9px 16px; border-radius: 99px; font-size: 13px; transition: .35s var(--ease); pointer-events: none; z-index: 5; }
+  .status.show { opacity: 1; transform: translate(-50%, 0); }
+  /* done dialog */
+  .modal { position: fixed; inset: 0; background: rgba(8,6,12,.6); backdrop-filter: blur(8px); display: grid; place-items: center; opacity: 0; pointer-events: none; transition: .3s; z-index: 9; }
+  .modal.show { opacity: 1; pointer-events: auto; }
+  .dlg { width: 440px; background: #1a1424; border: 1px solid var(--line); border-radius: 22px; padding: 26px; transform: translateY(14px) scale(.97); transition: .4s var(--ease); text-align: center; }
+  .modal.show .dlg { transform: none; }
+  .dlg .icon { width: 120px; height: 120px; border-radius: 24px; margin: 0 auto 16px; background-size: cover; box-shadow: 0 12px 40px color-mix(in srgb, var(--accent) 35%, transparent); }
+  .dlg h3 { font-size: 20px; margin-bottom: 4px; } .dlg p { color: var(--muted); font-size: 13px; margin-bottom: 18px; word-break: break-all; }
+  .dlg .btns { display: grid; gap: 9px; } .dlg button { border: 1px solid var(--line); background: var(--panel-2); color: var(--text); padding: 11px; border-radius: 12px; font: inherit; font-weight: 600; cursor: pointer; transition: .2s; }
+  .dlg button:hover { background: rgba(255,255,255,.13); } .dlg button.pri { background: var(--accent); color: #1d1024; border: 0; }
+  .toast-ok { color: #8fe3b4; font-size: 12.5px; min-height: 18px; margin-top: 10px; }
+  @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  @keyframes pop { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><div class="logo"></div><div><h1>Sky Pack Maker</h1><p>Custom Minecraft skies with your characters</p></div></div>
+    <div class="scroll">
+      <section class="card">
+        <h2>Characters <span id="count">0 / 4</span></h2>
+        <div class="slots" id="slots"></div>
+        <p class="hint">Drop images here, or click a slot. They're spread evenly around the sky.</p>
+      </section>
+
+      <section class="card">
+        <h2>Sky</h2>
+        <div class="seg" id="modeSeg" data-value="color"><div class="thumb"></div><button data-v="color">Colour</button><button data-v="custom">Custom image</button></div>
+        <div id="colorPane">
+          <div class="swatches" id="swatches"></div>
+        </div>
+        <div id="customPane" hidden>
+          <div class="drop" id="baseDrop"><div id="baseInner">Drop a panorama or a 3&times;2 cube sheet</div></div>
+          <p class="note" id="baseNote"></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Look</h2>
+        <div class="row"><label>Character size</label><input type="range" id="size" min="0.5" max="1.6" step="0.01" value="1"><output id="sizeO">100%</output></div>
+        <div class="row"><label>Height above horizon</label><input type="range" id="elev" min="-4" max="40" step="0.5" value="11"><output id="elevO">11&deg;</output></div>
+        <div class="row"><label>Cloud sea</label><span class="tg"><input type="checkbox" id="sea" checked><i></i></span></div>
+        <div class="row"><label>Stars at night</label><span class="tg"><input type="checkbox" id="stars" checked><i></i></span></div>
+        <div class="row"><label>Hide vanilla clouds</label><span class="tg"><input type="checkbox" id="hideClouds" checked><i></i></span></div>
+      </section>
+
+      <section class="card">
+        <h2>Minecraft version</h2>
+        <div class="seg" id="verSeg" data-value="26.2"><div class="thumb"></div><button data-v="1.21.11">1.21.11</button><button data-v="26.2">26.2</button><button data-v="26.3">26.3</button></div>
+        <p class="note">Needs the <b>Nuit</b> mod: <b id="nuitTag">mc26.2-1.0.0-beta.6</b> (Fabric or NeoForge).</p>
+      </section>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="stage">
+      <div class="pv" id="pvDay"><span class="tag">Day</span><div class="empty" id="emptyDay">Preview appears here</div></div>
+      <div class="pv" id="pvNight"><span class="tag">Night</span></div>
+    </div>
+    <div class="bar">
+      <input type="text" id="name" value="My Sky" spellcheck="false" maxlength="40" placeholder="Pack name">
+      <select id="quality" title="Texture size"><option value="standard">Standard 1024</option><option value="high" selected>High 1536</option><option value="ultra">Ultra 2048</option></select>
+      <button class="go" id="go" disabled><div class="fill" id="fill"></div><span id="goText">Add a character</span></button>
+    </div>
+  </main>
+</div>
+
+<div class="status" id="status"></div>
+<input type="file" id="file" accept="image/*" multiple hidden>
+<input type="file" id="baseFile" accept="image/*" hidden>
+
+<div class="modal" id="modal"><div class="dlg">
+  <div class="icon" id="dlgIcon"></div>
+  <h3>Pack created</h3><p id="dlgPath"></p>
+  <div class="btns">
+    <button class="pri" id="btnInstall">Install to Minecraft</button>
+    <button id="btnReveal">Show in folder</button>
+    <button id="btnClose">Close</button>
+  </div>
+  <div class="toast-ok" id="dlgMsg"></div>
+</div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const SWATCHES = ['#f6a0c8','#ff9fb0','#ffb48f','#f7d27f','#9be3c1','#8cc8f5','#b3a1f2','#d78cf0'];
+const state = { images: [], mode: 'color', color: '#f6a0c8', base: null, version: '26.2', busy: false };
+let api = null, token = 0, timer = null, building = false, pendingSlot = -1;
+
+/* ---------- helpers */
+const readFile = f => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
+function status(text, pct) {
+  const el = $('#status'); if (text) el.textContent = text; el.classList.toggle('show', !!text);
+  if (building && pct != null) $('#fill').style.width = (pct * 100) + '%';
+}
+window.onStatus = status;
+
+function setAccent(hex) {
+  document.documentElement.style.setProperty('--accent', hex);
+}
+
+/* ---------- segmented controls */
+function seg(id, onChange) {
+  const el = $(id), th = el.querySelector('.thumb'), btns = [...el.querySelectorAll('button')];
+  function place() {
+    const b = btns.find(x => x.dataset.v === el.dataset.value); if (!b) return;
+    th.style.left = b.offsetLeft + 'px'; th.style.width = b.offsetWidth + 'px';
+    btns.forEach(x => x.classList.toggle('on', x === b));
+  }
+  btns.forEach(b => b.onclick = () => { el.dataset.value = b.dataset.v; place(); onChange(b.dataset.v); });
+  requestAnimationFrame(place); new ResizeObserver(place).observe(el);
+}
+
+/* ---------- character slots */
+function renderSlots() {
+  const wrap = $('#slots'); wrap.innerHTML = '';
+  for (let i = 0; i < 4; i++) {
+    const it = state.images[i], d = document.createElement('div');
+    d.className = 'slot' + (it ? ' filled' : '') + (it && it.busy ? ' busy' : '');
+    if (it) {
+      d.innerHTML = `<img src="${it.thumb}"><button class="x" title="Remove">&#10005;</button><button class="bg ${it.remove_bg ? 'on' : ''}">${it.remove_bg ? 'BG removed' : 'Remove BG'}</button>`;
+      d.querySelector('.x').onclick = () => removeImage(i);
+      d.querySelector('.bg').onclick = () => toggleBg(i);
+    } else {
+      d.innerHTML = '<span class="plus">+</span>';
+      d.onclick = () => { $('#file').click(); };
+    }
+    ['dragenter','dragover'].forEach(e => d.addEventListener(e, ev => { ev.preventDefault(); d.classList.add('over'); }));
+    ['dragleave','drop'].forEach(e => d.addEventListener(e, ev => { ev.preventDefault(); d.classList.remove('over'); }));
+    wrap.appendChild(d);
+  }
+  $('#count').textContent = state.images.length + ' / 4';
+  const n = state.images.length, go = $('#go');
+  go.disabled = building || n === 0 || state.images.some(x => x.busy);
+  if (!building) $('#goText').textContent = n === 0 ? 'Add a character' : 'Create pack';
+}
+
+async function addFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith('image/') || state.images.length >= 4) continue;
+    const url = await readFile(f);
+    const info = await api.add_image(f.name, url);
+    const it = { ...info, remove_bg: !info.has_alpha, orig: info.thumb, busy: false };
+    state.images.push(it); renderSlots();
+    if (it.remove_bg) await runCut(it); else schedule();
+  }
+}
+async function runCut(it) {
+  it.busy = true; renderSlots();
+  try { const r = await api.cutout_preview(it.id); it.thumb = r.thumb; }
+  catch (e) { it.remove_bg = false; status('Background removal failed: ' + e, null); setTimeout(() => status('', null), 3500); }
+  it.busy = false; renderSlots(); schedule();
+}
+async function toggleBg(i) {
+  const it = state.images[i]; if (it.busy) return;
+  it.remove_bg = !it.remove_bg;
+  if (it.remove_bg) { await runCut(it); } else { it.thumb = it.orig; renderSlots(); schedule(); }
+  renderSlots();
+}
+function removeImage(i) { const it = state.images.splice(i, 1)[0]; api.drop_image(it.id); renderSlots(); schedule(); }
+
+/* ---------- sky controls */
+function renderSwatches() {
+  const w = $('#swatches'); w.innerHTML = '';
+  SWATCHES.forEach(c => { const s = document.createElement('div'); s.className = 'sw' + (state.color === c ? ' on' : ''); s.style.background = c;
+    s.onclick = () => pickColor(c); w.appendChild(s); });
+  const cu = document.createElement('div'); cu.className = 'sw custom' + (SWATCHES.includes(state.color) ? '' : ' on');
+  cu.innerHTML = '<input type="color" value="' + state.color + '">';
+  cu.querySelector('input').oninput = e => pickColor(e.target.value, true);
+  w.appendChild(cu);
+}
+function pickColor(c, keepPicker) { state.color = c; setAccent(c); if (!keepPicker) renderSwatches(); else document.querySelectorAll('.sw').forEach(x => x.classList.toggle('on', x.classList.contains('custom'))); schedule(); }
+
+async function setBase(file) {
+  const url = await readFile(file);
+  if (state.base) api.drop_base(state.base.id);
+  const info = await api.add_base(file.name, url); state.base = info;
+  $('#baseInner').innerHTML = `<div style="display:flex;gap:12px;align-items:center"><img src="${info.thumb}"><div class="meta"><b>${info.name}</b>${info.w}&times;${info.h}</div></div>`;
+  $('#baseNote').innerHTML = info.kind === 'cube' ? 'Detected a <b>cube sheet</b> (3&times;2). Used as is.' : 'Detected a <b>panorama</b>. Best with a 2:1 image; it wraps around you.';
+  schedule();
+}
+
+/* ---------- preview */
+function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 320); updateEmpty(); }
+function updateEmpty() { $('#emptyDay').style.display = (state.images.length || (state.mode === 'custom' && state.base)) ? 'none' : 'grid'; }
+function settings() {
+  return {
+    images: state.images.map(i => ({ id: i.id, remove_bg: i.remove_bg })),
+    mode: state.mode, color: state.color, base_id: state.base && state.base.id,
+    size: +$('#size').value, elevation: +$('#elev').value, cloud_sea: $('#sea').checked, stars: $('#stars').checked,
+    hide_clouds: $('#hideClouds').checked, version: state.version, quality: $('#quality').value, name: $('#name').value || 'My Sky',
+  };
+}
+function setImg(box, src) {
+  const old = box.querySelector('img.cur');
+  const im = new Image(); im.className = 'cur'; im.style.opacity = 0; im.src = src;
+  im.onload = () => {
+    box.insertBefore(im, box.firstChild); requestAnimationFrame(() => { im.style.opacity = 1; });
+    if (old) { old.classList.remove('cur'); old.style.opacity = 0; setTimeout(() => old.remove(), 500); }
+  };
+}
+async function refresh() {
+  if (building) return;
+  if (state.mode === 'custom' && !state.base) { return; }
+  const my = ++token; $('#pvDay').classList.add('loading'); $('#pvNight').classList.add('loading');
+  try {
+    const r = await api.preview(settings());
+    if (my !== token) return;
+    setImg($('#pvDay'), r.day); setImg($('#pvNight'), r.night);
+  } catch (e) { console.error(e); }
+  if (my === token) { $('#pvDay').classList.remove('loading'); $('#pvNight').classList.remove('loading'); }
+}
+
+/* ---------- build */
+async function create() {
+  if (building) return; building = true; $('#go').disabled = true; $('#goText').textContent = 'Creating...'; $('#fill').style.width = '2%';
+  clearTimeout(timer);
+  const r = await api.build(settings());
+  building = false; $('#fill').style.width = '0'; renderSlots();
+  if (!r.ok) { status('Failed: ' + r.error, null); setTimeout(() => status('', null), 6000); return; }
+  $('#dlgPath').textContent = r.path + '  (' + r.mb + ' MB)';
+  const img = $('#pvDay img.cur'); $('#dlgIcon').style.backgroundImage = img ? `url(${img.src})` : '';
+  $('#dlgMsg').textContent = ''; $('#modal').classList.add('show');
+}
+
+/* ---------- boot */
+window.addEventListener('pywebviewready', async () => {
+  api = window.pywebview.api;
+  const v = await api.versions(); const tag = () => $('#nuitTag').textContent = v[state.version].nuit;
+  seg('#verSeg', val => { state.version = val; tag(); });
+  seg('#modeSeg', val => { state.mode = val; $('#colorPane').hidden = val !== 'color'; $('#customPane').hidden = val !== 'custom'; schedule(); });
+  tag(); renderSwatches(); renderSlots(); setAccent(state.color);
+  const dd = $('#go'); dd.onclick = create;
+  $('#file').onchange = e => { addFiles([...e.target.files]); e.target.value = ''; };
+  $('#baseFile').onchange = e => { if (e.target.files[0]) setBase(e.target.files[0]); e.target.value = ''; };
+  $('#baseDrop').onclick = () => $('#baseFile').click();
+  ['dragenter','dragover'].forEach(e => $('#baseDrop').addEventListener(e, ev => { ev.preventDefault(); $('#baseDrop').classList.add('over'); }));
+  ['dragleave','drop'].forEach(e => $('#baseDrop').addEventListener(e, ev => { ev.preventDefault(); $('#baseDrop').classList.remove('over'); }));
+  $('#baseDrop').addEventListener('drop', ev => { if (ev.dataTransfer.files[0]) setBase(ev.dataTransfer.files[0]); });
+  window.addEventListener('dragover', e => e.preventDefault());
+  window.addEventListener('drop', e => { e.preventDefault(); if (!e.target.closest('#baseDrop')) addFiles([...e.dataTransfer.files]); });
+  $('#size').oninput = e => { $('#sizeO').textContent = Math.round(e.target.value * 100) + '%'; schedule(); };
+  $('#elev').oninput = e => { $('#elevO').innerHTML = e.target.value + '&deg;'; schedule(); };
+  ['#sea', '#stars'].forEach(s => $(s).onchange = schedule);
+  $('#btnClose').onclick = () => $('#modal').classList.remove('show');
+  $('#btnReveal').onclick = () => api.reveal();
+  $('#btnInstall').onclick = async () => { const r = await api.install(); $('#dlgMsg').textContent = r.ok ? 'Installed. Press F3+T in game or reselect the pack.' : r.error; };
+  schedule();
+});
+</script>
+</body>
+</html>

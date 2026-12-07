@@ -1,0 +1,322 @@
+"""Procedural sky renderer.
+
+Produces the 3x2 "square-textured" cube sheet used by Nuit:
+    row 0: down | up   | side0
+    row 1: side1| side2| side3
+Sides are azimuth 0/90/180/270 degrees; consecutive sides are seamless.
+"""
+from __future__ import annotations
+
+import colorsys
+from dataclasses import dataclass, field
+
+import cv2
+import numpy as np
+from PIL import Image
+
+D2R = np.pi / 180
+FACES = [("down", 0), ("up", 0), ("side", 0), ("side", 1), ("side", 2), ("side", 3)]
+
+
+# --------------------------------------------------------------------------- math helpers
+def ss(a, b, x):
+    t = np.clip((x - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def mix(a, b, t):
+    return a + (b - a) * t[..., None]
+
+
+def face_dirs(kind: str, S: int, k: int = 0) -> np.ndarray:
+    u = (np.arange(S) + 0.5) / S * 2 - 1
+    U, V = np.meshgrid(u, u)
+    if kind == "side":
+        phi = (k * 90) * D2R
+        f = np.array([np.sin(phi), 0, np.cos(phi)])
+        r = np.array([np.cos(phi), 0, -np.sin(phi)])
+        up = np.array([0, 1, 0.0])
+    elif kind == "up":
+        f = np.array([0, 1, 0.0]); r = np.array([1, 0, 0.0]); up = np.array([0, 0, -1.0])
+    else:
+        f = np.array([0, -1, 0.0]); r = np.array([1, 0, 0.0]); up = np.array([0, 0, 1.0])
+    d = f[None, None] + U[..., None] * r[None, None] + V[..., None] * (-up)[None, None]
+    return (d / np.linalg.norm(d, axis=-1, keepdims=True)).astype(np.float32)
+
+
+def _waves(n, kmin, kmax, vstretch, seed):
+    g = np.random.default_rng(seed)
+    dirs = g.normal(size=(n, 3))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    k = g.uniform(kmin, kmax, size=(n, 1))
+    K = dirs * k
+    K[:, 1] *= vstretch
+    K[:, [0, 2]] *= 1 / vstretch ** 0.5
+    return K, g.uniform(0, 2 * np.pi, n), g.uniform(0.5, 1, n)
+
+
+def fbm(d, seed, octaves=4, base=(2.2, 3.5), vstretch=2.2):
+    """Smooth, seamless direction noise built from random plane waves."""
+    out = np.zeros(d.shape[:2], np.float32)
+    amp = 1.0
+    tot = 0.0
+    for o in range(octaves):
+        K, ph, a = _waves(14, base[0] * 2 ** o, base[1] * 2 ** o, vstretch, seed + o)
+        acc = np.zeros(d.shape[:2], np.float32)
+        for i in range(len(K)):
+            acc += a[i] * np.sin(d[..., 0] * K[i, 0] + d[..., 1] * K[i, 1] + d[..., 2] * K[i, 2] + ph[i])
+        acc /= (a.sum() ** 0.5) * 1.6
+        out += amp * acc
+        tot += amp
+        amp *= 0.5
+    return out / tot
+
+
+def az_profile(az, seed, n=14, amp=1.0):
+    g = np.random.default_rng(seed)
+    s = np.zeros_like(az)
+    for _ in range(n):
+        f = g.integers(2, 40)
+        s += g.uniform(0.3, 1) / f ** 0.8 * np.sin(f * az + g.uniform(0, 6.28))
+    return s * amp
+
+
+# --------------------------------------------------------------------------- palettes
+def _rgb(h: str):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _hls(h, l, s):
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, min(max(l, 0), 1), min(max(s, 0), 1))
+    return (round(r * 255), round(g * 255), round(b * 255))
+
+
+def _mixc(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def palettes_from_color(hex_color: str) -> dict:
+    """Derive a day and a night palette from one sky colour."""
+    c = _rgb(hex_color)
+    h, l, s = colorsys.rgb_to_hls(c[0] / 255, c[1] / 255, c[2] / 255)
+    white = (255, 255, 255)
+    s = max(s, 0.35)  # avoid grey skies turning into mud
+    day = dict(
+        zen=_hls(h, l * 0.9, s * 1.1),
+        mid=c,
+        hor=_mixc(c, white, 0.72),
+        glow=_mixc(c, white, 0.88),
+        cloud=_mixc(c, white, 0.94),
+        cloudsh=_hls(h, l * 0.95, s * 1.05),
+        sea1=_mixc(c, white, 0.6),
+        sea2=_hls(h, l * 0.93, s * 1.0),
+        sea3=_hls(h, l * 0.8, s * 1.05),
+        tint=(1, 1, 1),
+    )
+    night = dict(
+        zen=_hls(h, 0.10, 0.5),
+        mid=_hls(h, 0.22, 0.5),
+        hor=_hls(h, 0.40, 0.42),
+        glow=_hls(h, 0.74, 0.9),
+        cloud=_hls(h, 0.62, 0.38),
+        cloudsh=_hls(h, 0.20, 0.4),
+        sea1=_hls(h, 0.43, 0.38),
+        sea2=_hls(h, 0.27, 0.4),
+        sea3=_hls(h, 0.16, 0.45),
+        tint=(0.60, 0.50, 0.78),
+    )
+    return {"day": day, "night": night}
+
+
+# --------------------------------------------------------------------------- sprites
+@dataclass
+class Sprite:
+    rgba: np.ndarray  # premultiplied float32 HxWx4
+    az: float = 0.0
+    el: float = 11.0
+    height: float = 1.2
+
+
+def prepare_sprite(img: Image.Image, fade_bottom=0.10, fade_side=0.07, max_side=1400) -> np.ndarray:
+    """Crop to content, soften the borders, premultiply."""
+    img = img.convert("RGBA")
+    a = np.asarray(img.getchannel("A"))
+    ys, xs = np.where(a > 12)
+    if len(xs):
+        pad = 4
+        img = img.crop((max(xs.min() - pad, 0), max(ys.min() - pad, 0),
+                        min(xs.max() + pad + 1, img.width), min(ys.max() + pad + 1, img.height)))
+    if max(img.size) > max_side:
+        k = max_side / max(img.size)
+        img = img.resize((max(1, round(img.width * k)), max(1, round(img.height * k))), Image.LANCZOS)
+    im = np.asarray(img).astype(np.float32) / 255
+    h, w = im.shape[:2]
+    xs = np.linspace(0, 1, w)[None]
+    ys = np.linspace(0, 1, h)[:, None]
+    m = ss(0, fade_side, xs) * ss(0, fade_side, 1 - xs) * ss(0, fade_bottom, 1 - ys)
+    im[..., 3] *= m
+    im[..., :3] *= im[..., 3:]
+    return im
+
+
+def sample_sprite(d, sp: Sprite):
+    arr = sp.rgba
+    h, w = arr.shape[:2]
+    aspect = w / h
+    az = sp.az * D2R
+    el = sp.el * D2R
+    c = np.array([np.cos(el) * np.sin(az), np.sin(el), np.cos(el) * np.cos(az)])
+    R = np.array([np.cos(az), 0, -np.sin(az)])
+    Uv = np.array([-np.sin(el) * np.sin(az), np.cos(el), -np.sin(el) * np.cos(az)])
+    t = d @ c
+    ok = t > 0.05
+    safe = np.where(ok, t, 1)
+    x = (d @ R) / safe
+    y = (d @ Uv) / safe
+    mx = (x / (sp.height * aspect) + 0.5) * (w - 1)
+    my = (0.5 - y / sp.height) * (h - 1)
+    mx = np.where(ok, mx, -10).astype(np.float32)
+    my = np.where(ok, my, -10).astype(np.float32)
+    out = cv2.remap(arr, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    return np.clip(out, 0, 1), c
+
+
+# --------------------------------------------------------------------------- custom base sky
+@dataclass
+class BaseSky:
+    """A user supplied sky image. Either an equirectangular panorama or a 3x2 cube sheet."""
+    image: Image.Image
+    kind: str = "auto"  # auto | panorama | cube
+
+    def resolved_kind(self) -> str:
+        if self.kind != "auto":
+            return self.kind
+        r = self.image.width / self.image.height
+        return "cube" if abs(r - 1.5) < 0.04 else "panorama"
+
+
+def _sample_base(base: BaseSky, d, fi, S):
+    kind = base.resolved_kind()
+    if kind == "cube":
+        w, h = base.image.size
+        fw, fh = w // 3, h // 2
+        c, r = fi % 3, fi // 3
+        tile = base.image.convert("RGB").crop((c * fw, r * fh, (c + 1) * fw, (r + 1) * fh)).resize((S, S), Image.LANCZOS)
+        return np.asarray(tile).astype(np.float32) / 255
+    arr = np.asarray(base.image.convert("RGB")).astype(np.float32) / 255
+    h, w = arr.shape[:2]
+    lon = np.arctan2(d[..., 0], d[..., 2])
+    lat = np.arcsin(np.clip(d[..., 1], -1, 1))
+    mx = ((lon / (2 * np.pi) + 0.5) % 1.0) * w
+    my = (0.5 - lat / np.pi) * h
+    return cv2.remap(arr, mx.astype(np.float32), my.astype(np.float32), cv2.INTER_LINEAR,
+                     borderMode=cv2.BORDER_WRAP)
+
+
+# --------------------------------------------------------------------------- render
+@dataclass
+class SkySpec:
+    sprites: list = field(default_factory=list)
+    color: str = "#f6a0c8"
+    base: BaseSky | None = None
+    cloud_sea: bool = True
+    clouds: bool = True
+    stars: bool = True
+    seed: int = 7
+
+
+def render_sheet(spec: SkySpec, mode: str, S: int, only: list[int] | None = None, progress=None) -> np.ndarray:
+    """Return uint8 image of the 3x2 sheet (or float faces list if `only` given -> same sheet, other tiles black)."""
+    pal = palettes_from_color(spec.color)[mode]
+    C = lambda k: np.array(pal[k], np.float32) / 255
+    rng = np.random.default_rng(spec.seed)
+    tint = np.array(pal["tint"], np.float32)
+    faces = []
+    idx = list(range(6)) if only is None else only
+    for n, fi in enumerate(range(6)):
+        kind, k = FACES[fi]
+        if fi not in idx:
+            faces.append(np.zeros((S, S, 3), np.float32))
+            continue
+        d = face_dirs(kind, S, k)
+        e = np.degrees(np.arcsin(np.clip(d[..., 1], -1, 1)))
+        az = np.arctan2(d[..., 0], d[..., 2])
+        bc = lambda key: np.broadcast_to(C(key), d.shape).copy()
+
+        if spec.base is None:
+            t1 = ss(-5, 22, e)
+            t2 = ss(15, 85, e)
+            col = mix(bc("hor"), bc("mid"), t1)
+            col = mix(col, bc("zen"), t2)
+            gl = np.exp(-((e - 6) / 18) ** 2) * (0.28 if mode == "day" else 0.5)
+            col = col + gl[..., None] * C("glow") * 0.55
+            if spec.clouds and kind == "side":
+                nz = fbm(d, 100 if mode == "day" else 200, 4)
+                cm = ss(-0.02, 0.22, nz) * ss(-4, 4, e) * (1 - ss(16, 36, e))
+                shade = ss(-0.2, 0.6, fbm(d, 300, 3))
+                ccol = mix(bc("cloudsh"), bc("cloud"), shade)
+                col = mix(col, ccol, cm * (0.95 if mode == "day" else 0.6))
+        else:
+            col = _sample_base(spec.base, d, fi, S)
+            if mode == "night":
+                lum = col.mean(-1, keepdims=True)
+                col = (col * 0.25 + lum * 0.1) * np.array([0.9, 0.8, 1.5], np.float32)
+                col = np.clip(col, 0, 1)
+
+        if mode == "night" and spec.stars:
+            g = np.random.default_rng(1000 + fi)
+            dens = ss(-2, 25, e) * (0.0016 + 0.0016 * ss(20, 80, e)) * (S / 1536) ** 0
+            st = g.random((S, S)) < dens
+            b = g.random((S, S)) ** 3
+            star = cv2.GaussianBlur((st * (0.35 + 0.65 * b)).astype(np.float32), (0, 0), max(0.5, 0.7 * S / 1536)) * 3
+            big = cv2.GaussianBlur((g.random((S, S)) < dens * 0.07).astype(np.float32), (0, 0), max(0.8, 1.8 * S / 1536)) * 14
+            sm = np.clip(star + big, 0, 1.2)
+            col = col + sm[..., None] * np.array([1, 0.9, 1], np.float32) * (1 - ss(4, 10, -e))[..., None] * (e > 8)[..., None]
+
+        for sp in spec.sprites:
+            spr, c = sample_sprite(d, sp)
+            ang = np.degrees(np.arccos(np.clip(d @ c, -1, 1)))
+            halo = np.exp(-(ang / 20) ** 2) * (0.55 if mode == "day" else 0.38)
+            col = col + halo[..., None] * C("glow") * 0.5
+            col = col * (1 - spr[..., 3:]) + spr[..., :3] * tint
+
+        if spec.cloud_sea and kind in ("side", "down"):
+            layers = [("far", 3, 3.0, 11, "sea1", 0.8), ("mid", -1, 3.0, 23, "sea2", 1.0), ("near", -7, 3.0, 37, "sea3", 1.2)]
+            for name, base_h, amp, sd, ck, soft in layers:
+                h = base_h + amp * az_profile(az, sd) * 1.6 + amp * 0.8 * fbm(d, sd * 7, 3, (5, 9), 1.0)
+                a = ss(1, -1, (e - h) / soft)
+                if name == "far":
+                    a *= 0.9
+                sea = bc(ck)
+                if name != "near":
+                    tex = ss(-0.15, 0.35, fbm(d, sd * 3 + 5, 4, (6, 10), 1.3))
+                    sea = sea + (C("glow") - sea) * (tex * (0.35 if mode == "day" else 0.15))[..., None]
+                rim = np.exp(-((e - h) / 2.6) ** 2)
+                sea = sea + rim[..., None] * C("glow") * (0.12 if mode == "day" else 0.18)
+                col = mix(col, sea, a)
+
+        col = col + (rng.random(col.shape, dtype=np.float32) - 0.5) / 255 * 1.2
+        faces.append(np.clip(col, 0, 1))
+        if progress:
+            progress(fi)
+    top = np.concatenate(faces[0:3], 1)
+    bot = np.concatenate(faces[3:6], 1)
+    return (np.concatenate([top, bot], 0) * 255 + 0.5).astype(np.uint8)
+
+
+def side_strip(sheet: np.ndarray) -> np.ndarray:
+    """The four side faces next to each other (left->right = looking around)."""
+    S = sheet.shape[0] // 2
+    f = [sheet[0:S, 2 * S:3 * S], sheet[S:2 * S, 0:S], sheet[S:2 * S, S:2 * S], sheet[S:2 * S, 2 * S:3 * S]]
+    return np.concatenate(f, 1)
+
+
+def place_sprites(sprites: list[np.ndarray], size: float = 1.0, elevation: float = 11.0) -> list[Sprite]:
+    """Distribute 1-4 sprites evenly around the horizon. Fewer characters get a bit more size."""
+    n = len(sprites)
+    boost = {1: 1.12, 2: 1.0, 3: 0.92, 4: 0.85}.get(n, 1.0)
+    out = []
+    for i, arr in enumerate(sprites):
+        out.append(Sprite(arr, az=(360 / n) * i, el=elevation, height=1.2 * size * boost))
+    return out

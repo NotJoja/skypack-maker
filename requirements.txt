@@ -1,0 +1,7 @@
+pywebview
+pillow
+numpy
+opencv-python-headless
+rembg
+onnxruntime
+scipy
